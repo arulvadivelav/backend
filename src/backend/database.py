@@ -6,9 +6,12 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from backend.config import get_settings
+from backend.config import get_settings, normalize_database_url
 
-engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+engine = create_async_engine(
+    normalize_database_url(get_settings().effective_database_url),
+    pool_pre_ping=True,
+)
 SessionFactory = async_sessionmaker(engine, expire_on_commit=False)
 
 

@@ -1,68 +1,51 @@
-
 services:
-  # postgres:
-  #   image: postgres:16-alpine
-  #   environment:
-  #     POSTGRES_DB: ${POSTGRES_DB:-easy_company}
-  #     POSTGRES_USER: ${POSTGRES_USER:-postgres}
-  #     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-1103}
-  #   healthcheck:
-  #     test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
-  #     interval: 5s
-  #     timeout: 5s
-  #     retries: 10
-  #   ports:
-  #     - "127.0.0.1:5433:5432"
-  #   volumes:
-  #     - postgres-data:/var/lib/postgresql/data
-
-  redis:
-    image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${LOCAL_POSTGRES_DB:-easy_company}
+      POSTGRES_USER: ${LOCAL_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:-1103}
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
-      timeout: 3s
+      timeout: 5s
       retries: 10
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:5433:5432"
     volumes:
-      - redis-data:/data
+      - postgres-data:/var/lib/postgresql/data
 
-  # api:
-  #   build: .
-  #   environment:
-  #     APP_ENV: ${APP_ENV:-development}
-  #     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-1103}@postgres:5432/${POSTGRES_DB:-easy_company}
-  #     REDIS_URL: redis://redis:6379/0
-  #     DEMO_TOKEN: ${DEMO_TOKEN:-local-demo-token-change-before-use}
-  #     AUTH_SECRET: ${AUTH_SECRET:-local-owner-auth-secret-change-before-use}
-  #     DEMO_BUSINESS_NAME: ${DEMO_BUSINESS_NAME:-Easy Company Demo}
-  #     PDF_STORAGE_PATH: /app/var/pdfs
-  #     PDF_FONT_PATH: ${PDF_FONT_PATH:-}
-  #     CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:8081","http://127.0.0.1:8081"]}
-  #   depends_on:
-  #     postgres:
-  #       condition: service_healthy
-  #     redis:
-  #       condition: service_healthy
-  #   ports:
-  #     - "8000:8000"
-  #   volumes:
-  #     - pdf-data:/app/var/pdfs
-  #   healthcheck:
-  #     test:
-  #       [
-  #         "CMD",
-  #         "python",
-  #         "-c",
-  #         "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)",
-  #       ]
-  #     interval: 10s
-  #     timeout: 3s
-  #     retries: 5
+  api:
+    build: .
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+asyncpg://${LOCAL_POSTGRES_USER:-postgres}:${LOCAL_POSTGRES_PASSWORD:-1103}@postgres:5432/${LOCAL_POSTGRES_DB:-easy_company}
+      SUPABASE_DATABASE_URL: ${SUPABASE_DATABASE_URL:-}
+      DEMO_TOKEN: ${DEMO_TOKEN:-local-demo-token-change-before-use}
+      AUTH_SECRET: ${AUTH_SECRET:-local-owner-auth-secret-change-before-use}
+      DEMO_BUSINESS_NAME: ${DEMO_BUSINESS_NAME:-Easy Company Demo}
+      PDF_STORAGE_PATH: /app/var/pdfs
+      PDF_FONT_PATH: ${PDF_FONT_PATH:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:8081","http://127.0.0.1:8081"]}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      - pdf-data:/app/var/pdfs
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
 volumes:
   postgres-data:
-  redis-data:
   pdf-data:

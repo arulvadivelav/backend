@@ -1,5 +1,3 @@
-from collections.abc import AsyncIterator
-from fnmatch import fnmatch
 from uuid import UUID, uuid4
 
 import pytest
@@ -7,33 +5,13 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from backend.api import redis_from_request, router
+from backend.api import router
 from backend.auth import demo_business_id
 from backend.config import get_settings
 from backend.database import get_db
 from backend.models import Base, Business, Worker
 
 BUSINESS_ID = UUID("6ce80e93-396b-4c8b-9b82-ae2d40408151")
-
-
-class MemoryRedis:
-    def __init__(self) -> None:
-        self.values: dict[str, str] = {}
-
-    async def get(self, key: str) -> str | None:
-        return self.values.get(key)
-
-    async def set(self, key: str, value: str, ex: int) -> None:
-        self.values[key] = value
-
-    async def scan_iter(self, match: str) -> AsyncIterator[str]:
-        for key in list(self.values):
-            if fnmatch(key, match):
-                yield key
-
-    async def delete(self, *keys: str) -> None:
-        for key in keys:
-            self.values.pop(key, None)
 
 
 @pytest.mark.asyncio
@@ -45,7 +23,6 @@ async def test_work_payments_tenant_scope_and_statement_pdf(tmp_path, monkeypatc
     async with session_factory.begin() as session:
         session.add(Business(id=BUSINESS_ID, name="Test Company"))
 
-    redis = MemoryRedis()
     app = FastAPI()
     app.include_router(router)
 
@@ -58,7 +35,6 @@ async def test_work_payments_tenant_scope_and_statement_pdf(tmp_path, monkeypatc
 
     app.dependency_overrides[demo_business_id] = use_test_business
     app.dependency_overrides[get_db] = use_test_db
-    app.dependency_overrides[redis_from_request] = lambda: redis
     settings = get_settings()
     monkeypatch.setattr(settings, "pdf_storage_path", tmp_path)
 

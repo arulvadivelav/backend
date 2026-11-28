@@ -1,7 +1,7 @@
 # Easy Company FastAPI backend
 
 Local-development backend for the Easy Company mobile prototype. It uses FastAPI,
-PostgreSQL, SQLAlchemy async, Alembic, Redis, and file-backed PDF storage.
+PostgreSQL, SQLAlchemy async, Alembic, and file-backed PDF storage.
 
 ## Start with Docker Compose
 
@@ -38,22 +38,32 @@ PostgreSQL, SQLAlchemy async, Alembic, Redis, and file-backed PDF storage.
    `/api/v1/master-data/work-types` before recording work.
 
 Stop containers without deleting local database/PDF data with
-`docker compose down`. The named volumes retain PostgreSQL, Redis, and uploaded
-PDFs. To intentionally remove that demo data, run `docker compose down -v`.
+`docker compose down`. The named volumes retain PostgreSQL and uploaded PDFs.
+To intentionally remove that demo data, run `docker compose down -v`.
 
 ## Local Python development
 
-With PostgreSQL and Redis already running, from this directory run:
+Start the PostgreSQL service from this directory, then run the API locally:
 
 ```powershell
+docker compose up -d postgres
 uv sync --group dev
 uv run alembic upgrade head
 uv run uvicorn backend.main:app --app-dir src --reload
 ```
 
-Set `DATABASE_URL`, `REDIS_URL`, `DEMO_TOKEN`, and `AUTH_SECRET` in `.env` if
-the services use different local connection details. Use `uv run pytest` and
+The local database is available at `localhost:5433`; set `DATABASE_URL`,
+`DEMO_TOKEN`, and `AUTH_SECRET` in `.env` if you use different local connection
+details. Use `uv run pytest` and
 `uv run ruff check` to validate changes.
+
+To use Supabase, set `SUPABASE_DATABASE_URL` in `backend/.env` to the
+PostgreSQL connection URI from Supabase. This setting takes precedence over
+`DATABASE_URL` for the API and Alembic migrations, both in Docker Compose and
+when running the API directly on the host. The URI may use `postgresql://` and
+`sslmode=require`; the backend converts these to the asyncpg driver and SSL
+option it needs. Keep the URI private and restart the API with
+`docker compose up --build -d api`.
 
 ## API outline
 
@@ -81,10 +91,9 @@ the services use different local connection details. Use `uv run pytest` and
   `GET /api/v1/statements` lists saved documents and
   `GET /api/v1/statements/{id}/pdf` downloads one.
 
-Redis caches tenant-scoped GET responses for 30 seconds. Successful writes
-invalidate that business's API cache. Readiness checks are intentionally not
-cached. PDF bytes live under `PDF_STORAGE_PATH`; only document metadata and a
-relative storage path are kept in PostgreSQL.
+API responses are read directly from PostgreSQL without a cache. PDF bytes live
+under `PDF_STORAGE_PATH`; only document metadata and a relative storage path
+are kept in PostgreSQL.
 
 ## Business rules and known limits
 

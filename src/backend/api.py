@@ -12,13 +12,11 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
-    Request,
     UploadFile,
     status,
 )
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse
-from redis.asyncio import Redis
+from fastapi.responses import FileResponse
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -28,12 +26,6 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.auth import demo_business_id, hash_password, issue_owner_token, verify_password
-from backend.cache import (
-    cache_key,
-    get_cached,
-    invalidate_business_cache,
-    set_cached,
-)
 from backend.config import get_settings
 from backend.database import get_db
 from backend.models import (
@@ -75,10 +67,6 @@ from backend.services import (
 
 router = APIRouter(prefix="/api/v1")
 ACTOR = "demo-owner"
-
-
-def redis_from_request(request: Request) -> Redis:
-    return request.app.state.redis
 
 
 def _not_found(entity: str) -> HTTPException:
@@ -278,20 +266,12 @@ async def _balance(db: AsyncSession, business_id: UUID, worker_id: UUID) -> dict
 
 @router.get("/workers")
 async def list_workers(
-    request: Request,
     status_filter: str | None = Query(default=None, alias="status", pattern="^(active|inactive)$"),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=500),
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    filters = {"status": status_filter, "offset": offset, "limit": limit}
-    key = cache_key(business_id, "workers", filters)
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
-
     statement = (
         select(Worker, WorkType.name)
         .outerjoin(
@@ -303,7 +283,7 @@ async def list_workers(
     if status_filter:
         statement = statement.where(Worker.status == status_filter)
     rows = (await db.execute(statement.order_by(Worker.name).offset(offset).limit(limit))).all()
-    payload = [
+    return [
         {
             "id": worker.id,
             "name": worker.name,
@@ -317,8 +297,6 @@ async def list_workers(
         }
         for worker, work_type_name in rows
     ]
-    await set_cached(redis, key, payload)
-    return payload
 
 
 @router.post("/workers", status_code=status.HTTP_201_CREATED)
@@ -326,7 +304,6 @@ async def create_worker(
     payload: WorkerCreate,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     if payload.work_type_id:
         await _work_type(db, business_id, payload.work_type_id)
@@ -344,7 +321,6 @@ async def create_worker(
     await db.flush()
     _audit(db, business_id, "created", "worker", worker.id)
     await db.commit()
-    await invalidate_business_cache(redis, business_id)
     return {
         "id": worker.id,
         "name": worker.name,
@@ -363,7 +339,6 @@ async def update_worker_status(
     payload: WorkerStatusUpdate,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     worker = await _worker(db, business_id, worker_id)
     prior_status = worker.status
@@ -377,22 +352,15 @@ async def update_worker_status(
         {"from": prior_status, "to": worker.status},
     )
     await db.commit()
-    await invalidate_business_cache(redis, business_id)
     return {"id": worker.id, "status": worker.status}
 
 
 @router.get("/workers/{worker_id}")
 async def get_worker(
     worker_id: UUID,
-    request: Request,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    key = cache_key(business_id, "worker-profile", {"worker_id": worker_id})
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
     worker = await _worker(db, business_id, worker_id)
     totals = await _balance(db, business_id, worker_id)
     payload = {
@@ -406,7 +374,6 @@ async def get_worker(
         "status": worker.status,
         **totals,
     }
-    await set_cached(redis, key, payload)
     return payload
 
 
@@ -415,7 +382,6 @@ async def create_salary_rate(
     payload: SalaryRateCreate,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     work_type = await _work_type(db, business_id, payload.work_type_id)
     rate = SalaryRate(
@@ -436,7 +402,6 @@ async def create_salary_rate(
         ) from error
     _audit(db, business_id, "created", "salary_rate", rate.id)
     await db.commit()
-    await invalidate_business_cache(redis, business_id)
     return {
         "id": rate.id,
         "work_type_id": rate.work_type_id,
@@ -448,17 +413,10 @@ async def create_salary_rate(
 
 @router.get("/salary-rates")
 async def list_salary_rates(
-    request: Request,
     work_type_id: UUID | None = None,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    filters = {"work_type_id": work_type_id}
-    key = cache_key(business_id, "salary-rates", filters)
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
     statement = (
         select(SalaryRate, WorkType.name)
         .join(
@@ -472,7 +430,7 @@ async def list_salary_rates(
     rows = (
         await db.execute(statement.order_by(SalaryRate.effective_from.desc(), WorkType.name))
     ).all()
-    payload = [
+    return [
         {
             "id": rate.id,
             "work_type_id": rate.work_type_id,
@@ -483,13 +441,10 @@ async def list_salary_rates(
         }
         for rate, work_type_name in rows
     ]
-    await set_cached(redis, key, payload)
-    return payload
 
 
 @router.get("/work")
 async def list_work(
-    request: Request,
     from_date: date | None = None,
     to_date: date | None = None,
     worker_id: UUID | None = None,
@@ -497,19 +452,7 @@ async def list_work(
     limit: int = Query(default=200, ge=1, le=1000),
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    filters = {
-        "from_date": from_date,
-        "to_date": to_date,
-        "worker_id": worker_id,
-        "offset": offset,
-        "limit": limit,
-    }
-    key = cache_key(business_id, "work", filters)
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
     statement = (
         select(WorkEntry, DailyWork.work_date, WorkPlace.name, Worker.name, WorkType.name)
         .join(DailyWork, DailyWork.id == WorkEntry.daily_work_id)
@@ -537,7 +480,7 @@ async def list_work(
             .limit(limit)
         )
     ).all()
-    payload = [
+    return [
         {
             "id": entry.id,
             "worker_id": entry.worker_id,
@@ -554,8 +497,6 @@ async def list_work(
         }
         for entry, work_date, place_name, worker_name, work_type_name in rows
     ]
-    await set_cached(redis, key, payload)
-    return payload
 
 
 @router.post("/work", status_code=status.HTTP_201_CREATED)
@@ -563,7 +504,6 @@ async def create_work(
     payload: WorkCreate,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     place = await _place(db, business_id, payload.place_id)
     if payload.work_date > date.today() and not payload.confirm_future_date:
@@ -721,7 +661,6 @@ async def create_work(
             status_code=409,
             detail="A worker's work entry was added concurrently; reload and retry.",
         ) from error
-    await invalidate_business_cache(redis, business_id)
     return {
         "daily_work_id": daily_work.id,
         "work_date": daily_work.work_date,
@@ -743,19 +682,12 @@ async def create_work(
 
 @router.get("/advances")
 async def list_advances(
-    request: Request,
     worker_id: UUID | None = None,
     from_date: date | None = None,
     to_date: date | None = None,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    filters = {"worker_id": worker_id, "from_date": from_date, "to_date": to_date}
-    key = cache_key(business_id, "advances", filters)
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
     statement = (
         select(Advance, WorkPlace.name)
         .outerjoin(
@@ -771,7 +703,7 @@ async def list_advances(
     if to_date:
         statement = statement.where(Advance.advance_date <= to_date)
     items = (await db.execute(statement.order_by(Advance.advance_date.desc()))).all()
-    payload = [
+    return [
         {
             "id": item.id,
             "worker_id": item.worker_id,
@@ -783,8 +715,6 @@ async def list_advances(
         }
         for item, place_name in items
     ]
-    await set_cached(redis, key, payload)
-    return payload
 
 
 @router.post("/advances", status_code=status.HTTP_201_CREATED)
@@ -792,7 +722,6 @@ async def create_advance(
     payload: AdvanceCreate,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     await _worker(db, business_id, payload.worker_id)
     if payload.place_id:
@@ -809,7 +738,6 @@ async def create_advance(
     await db.flush()
     _audit(db, business_id, "created", "advance", item.id)
     await db.commit()
-    await invalidate_business_cache(redis, business_id)
     return {
         "id": item.id,
         "worker_id": item.worker_id,
@@ -825,7 +753,6 @@ async def delete_advance(
     advance_id: UUID,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> None:
     item = await db.scalar(
         select(Advance).where(
@@ -839,24 +766,16 @@ async def delete_advance(
     item.deleted_at = datetime.now(UTC)
     _audit(db, business_id, "soft_deleted", "advance", item.id)
     await db.commit()
-    await invalidate_business_cache(redis, business_id)
 
 
 @router.get("/payments")
 async def list_payments(
-    request: Request,
     worker_id: UUID | None = None,
     from_date: date | None = None,
     to_date: date | None = None,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    filters = {"worker_id": worker_id, "from_date": from_date, "to_date": to_date}
-    key = cache_key(business_id, "payments", filters)
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
     statement = (
         select(SalaryPayment, WorkPlace.name)
         .outerjoin(
@@ -872,7 +791,7 @@ async def list_payments(
     if to_date:
         statement = statement.where(SalaryPayment.payment_date <= to_date)
     items = (await db.execute(statement.order_by(SalaryPayment.payment_date.desc()))).all()
-    payload = [
+    return [
         {
             "id": item.id,
             "worker_id": item.worker_id,
@@ -886,8 +805,6 @@ async def list_payments(
         }
         for item, place_name in items
     ]
-    await set_cached(redis, key, payload)
-    return payload
 
 
 @router.post("/payments", status_code=status.HTTP_201_CREATED)
@@ -895,7 +812,6 @@ async def create_payment(
     payload: PaymentCreate,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     await _worker(db, business_id, payload.worker_id)
     if payload.place_id:
@@ -930,7 +846,6 @@ async def create_payment(
         {"amount": str(payment.amount), "worker_id": str(payment.worker_id)},
     )
     await db.commit()
-    await invalidate_business_cache(redis, business_id)
     return {
         "id": payment.id,
         "worker_id": payment.worker_id,
@@ -960,7 +875,6 @@ async def reverse_payment(
     reason: str = Query(min_length=1, max_length=2000),
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     original = await db.scalar(
         select(SalaryPayment).where(
@@ -1006,7 +920,6 @@ async def reverse_payment(
         raise HTTPException(
             status_code=409, detail="This payment has already been reversed."
         ) from error
-    await invalidate_business_cache(redis, business_id)
     return {
         "id": reversal.id,
         "reversal_of_id": original.id,
@@ -1018,19 +931,12 @@ async def reverse_payment(
 
 @router.get("/adjustments")
 async def list_adjustments(
-    request: Request,
     worker_id: UUID | None = None,
     from_date: date | None = None,
     to_date: date | None = None,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    filters = {"worker_id": worker_id, "from_date": from_date, "to_date": to_date}
-    key = cache_key(business_id, "adjustments", filters)
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
     statement = select(SalaryAdjustment).where(SalaryAdjustment.business_id == business_id)
     if worker_id:
         statement = statement.where(SalaryAdjustment.worker_id == worker_id)
@@ -1039,7 +945,7 @@ async def list_adjustments(
     if to_date:
         statement = statement.where(SalaryAdjustment.adjustment_date <= to_date)
     items = (await db.scalars(statement.order_by(SalaryAdjustment.adjustment_date.desc()))).all()
-    payload = [
+    return [
         {
             "id": item.id,
             "worker_id": item.worker_id,
@@ -1050,8 +956,6 @@ async def list_adjustments(
         }
         for item in items
     ]
-    await set_cached(redis, key, payload)
-    return payload
 
 
 @router.post("/adjustments", status_code=status.HTTP_201_CREATED)
@@ -1059,7 +963,6 @@ async def create_adjustment(
     payload: AdjustmentCreate,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     await _worker(db, business_id, payload.worker_id)
     if payload.kind != "correction" and payload.amount < 0:
@@ -1078,7 +981,6 @@ async def create_adjustment(
     await db.flush()
     _audit(db, business_id, "created", "salary_adjustment", item.id)
     await db.commit()
-    await invalidate_business_cache(redis, business_id)
     return {
         "id": item.id,
         "worker_id": item.worker_id,
@@ -1091,20 +993,13 @@ async def create_adjustment(
 
 @router.get("/expenses")
 async def list_expenses(
-    request: Request,
     from_date: date | None = None,
     to_date: date | None = None,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=200, ge=1, le=1000),
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    filters = {"from_date": from_date, "to_date": to_date, "offset": offset, "limit": limit}
-    key = cache_key(business_id, "expenses", filters)
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
     statement = select(Expense).where(Expense.business_id == business_id)
     if from_date:
         statement = statement.where(Expense.expense_date >= from_date)
@@ -1115,7 +1010,7 @@ async def list_expenses(
             statement.order_by(Expense.expense_date.desc()).offset(offset).limit(limit)
         )
     ).all()
-    payload = [
+    return [
         {
             "id": item.id,
             "amount": item.amount,
@@ -1125,8 +1020,6 @@ async def list_expenses(
         }
         for item in items
     ]
-    await set_cached(redis, key, payload)
-    return payload
 
 
 @router.post("/expenses", status_code=status.HTTP_201_CREATED)
@@ -1134,7 +1027,6 @@ async def create_expense(
     payload: ExpenseCreate,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     item = Expense(
         business_id=business_id,
@@ -1147,7 +1039,6 @@ async def create_expense(
     await db.flush()
     _audit(db, business_id, "created", "expense", item.id)
     await db.commit()
-    await invalidate_business_cache(redis, business_id)
     return {
         "id": item.id,
         "amount": item.amount,
@@ -1159,15 +1050,9 @@ async def create_expense(
 
 @router.get("/master-data")
 async def list_master_data(
-    request: Request,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    key = cache_key(business_id, "master-data", {})
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
     places = (
         await db.scalars(
             select(WorkPlace).where(WorkPlace.business_id == business_id).order_by(WorkPlace.name)
@@ -1186,7 +1071,6 @@ async def list_master_data(
             {"id": item.id, "name": item.name, "is_active": item.is_active} for item in work_types
         ],
     }
-    await set_cached(redis, key, payload)
     return payload
 
 
@@ -1216,10 +1100,8 @@ async def create_place(
     payload: MasterDataCreate,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     result = await _create_master_item(db, business_id, "work-place", payload.name)
-    await invalidate_business_cache(redis, business_id)
     return result
 
 
@@ -1228,10 +1110,8 @@ async def create_work_type(
     payload: MasterDataCreate,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     result = await _create_master_item(db, business_id, "work-type", payload.name)
-    await invalidate_business_cache(redis, business_id)
     return result
 
 
@@ -1241,7 +1121,6 @@ async def update_place_status(
     is_active: bool,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     item = await db.scalar(
         select(WorkPlace).where(WorkPlace.id == place_id, WorkPlace.business_id == business_id)
@@ -1251,7 +1130,6 @@ async def update_place_status(
     item.is_active = is_active
     _audit(db, business_id, "status_changed", "work_place", item.id, {"is_active": is_active})
     await db.commit()
-    await invalidate_business_cache(redis, business_id)
     return {"id": item.id, "is_active": item.is_active}
 
 
@@ -1261,7 +1139,6 @@ async def update_work_type_status(
     is_active: bool,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     item = await db.scalar(
         select(WorkType).where(
@@ -1274,21 +1151,14 @@ async def update_work_type_status(
     item.is_active = is_active
     _audit(db, business_id, "status_changed", "work_type", item.id, {"is_active": is_active})
     await db.commit()
-    await invalidate_business_cache(redis, business_id)
     return {"id": item.id, "is_active": item.is_active}
 
 
 @router.get("/dashboard")
 async def get_dashboard(
-    request: Request,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    key = cache_key(business_id, "dashboard", {})
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
     active_workers = await db.scalar(
         select(func.count(Worker.id)).where(
             Worker.business_id == business_id,
@@ -1352,7 +1222,6 @@ async def get_dashboard(
         ),
         "expenses": money(expense_total or 0),
     }
-    await set_cached(redis, key, payload)
     return payload
 
 
@@ -1625,7 +1494,6 @@ async def generate_statement(
     payload: StatementFilter,
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     statement = await _statement_data(db, business_id, payload)
     business = await db.get(Business, business_id)
@@ -1639,7 +1507,6 @@ async def generate_statement(
         payload.from_date,
         payload.to_date,
     )
-    await invalidate_business_cache(redis, business_id)
     return {
         "id": document.id,
         "file_name": document.file_name,
@@ -1655,7 +1522,6 @@ async def upload_statement(
     to_date: date | None = Form(default=None),
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> dict[str, Any]:
     if from_date and to_date and from_date > to_date:
         raise HTTPException(status_code=422, detail="from_date cannot be after to_date.")
@@ -1668,7 +1534,6 @@ async def upload_statement(
         from_date,
         to_date,
     )
-    await invalidate_business_cache(redis, business_id)
     return {
         "id": document.id,
         "file_name": document.file_name,
@@ -1679,17 +1544,11 @@ async def upload_statement(
 
 @router.get("/statements")
 async def list_statements(
-    request: Request,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=500),
     business_id: UUID = Depends(demo_business_id),
     db: AsyncSession = Depends(get_db),
-    redis: Redis = Depends(redis_from_request),
 ) -> Any:
-    key = cache_key(business_id, "statements", {"offset": offset, "limit": limit})
-    cached = await get_cached(redis, key)
-    if cached is not None:
-        return JSONResponse(content=cached)
     items = (
         await db.scalars(
             select(StatementDocument)
@@ -1710,7 +1569,6 @@ async def list_statements(
         }
         for item in items
     ]
-    await set_cached(redis, key, payload)
     return payload
 
 

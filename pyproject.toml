@@ -11,7 +11,6 @@ dependencies = [
     "greenlet>=3,<4",
     "pydantic-settings>=2.6,<3",
     "python-multipart>=0.0.18,<1",
-    "redis>=5,<7",
     "reportlab>=4.2,<5",
     "sqlalchemy[asyncio]>=2.0.36,<3",
     "uvicorn[standard]>=0.32,<1",

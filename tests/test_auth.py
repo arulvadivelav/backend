@@ -6,7 +6,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import ValidationError
 
 from backend.auth import demo_business_id
-from backend.config import Settings, get_settings
+from backend.config import Settings, get_settings, normalize_database_url
 
 
 @pytest.mark.asyncio
@@ -38,3 +38,31 @@ def test_production_mode_rejects_placeholder_credentials():
                 "postgresql+asyncpg://easy_company:local_only_change_me@localhost/easy_company"
             ),
         )
+
+
+def test_default_database_url_targets_local_compose_postgres():
+    settings = Settings(_env_file=None)
+
+    assert settings.database_url == (
+        "postgresql+asyncpg://postgres:1103@localhost:5433/easy_company"
+    )
+
+
+def test_normalize_supabase_url_for_asyncpg_and_ssl():
+    assert normalize_database_url(
+        "postgresql://owner:secret@db.example.supabase.co:5432/postgres?sslmode=require"
+    ) == (
+        "postgresql+asyncpg://owner:secret@db.example.supabase.co:5432/postgres?ssl=require"
+    )
+
+
+def test_supabase_database_url_overrides_local_database_url():
+    settings = Settings(
+        _env_file=None,
+        database_url="postgresql+asyncpg://postgres:local@localhost:5433/easy_company",
+        supabase_database_url=(
+            "postgresql://owner:secret@db.example.supabase.co:5432/postgres?sslmode=require"
+        ),
+    )
+
+    assert settings.effective_database_url == settings.supabase_database_url
